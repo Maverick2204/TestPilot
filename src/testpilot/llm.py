@@ -16,17 +16,18 @@ PROVIDERS = {"gemini": "google_genai", "groq": "groq", "ollama": "ollama"}
 
 SYSTEM = """You are an expert Python engineer writing pytest unit tests.
 Rules:
-- Return ONE complete pytest module: imports, then top-level `def test_...` functions (no test classes).
-- Import the code under test exactly as instructed.
+- Return `imports` (every import the tests need, including `import pytest` and the code under test,
+  imported exactly as instructed) and `tests`: 3-8 distinct top-level `def test_...` functions
+  (no test classes), each a complete piece of source code. Never repeat a test with new values.
 - Target the lines/branches marked NOT COVERED, then edge cases: empty/None inputs, boundaries,
   invalid input raising errors (use pytest.raises), and typical values.
 - Derive every expected value by reading the source carefully; never guess.
 - Tests must be deterministic and hermetic: no network, no sleeping, seed any randomness,
   write files only under pytest's `tmp_path`.
 - Do not redefine or monkeypatch the function under test itself; mock only external dependencies.
-- Prefer several small focused tests (3-8) with descriptive names over one large test."""
+- Each test checks one behaviour and has a descriptive name."""
 
-FIX = """These tests were run and some FAILED. Return the complete corrected module.
+FIX = """These tests were run and some FAILED. Return the corrected imports and tests.
 For each failing test: if the expectation was wrong, fix it by re-reading the source; if the test
 cannot work without external services, delete it. Keep the passing tests unchanged.
 
@@ -40,8 +41,14 @@ Failures:
 
 
 class GeneratedTests(BaseModel):
-    code: str = Field(description="Complete pytest module source code")
-    notes: str = Field(default="", description="One sentence on what the tests cover")
+    # A bounded list (JSON-schema maxItems, enforced by constrained decoding) stops small models
+    # from looping out near-duplicate tests until they hit the token limit.
+    imports: str = Field(description="Import statements for the test module")
+    tests: list[str] = Field(max_length=8, description="3-8 complete `def test_...` functions, one per item")
+
+    @property
+    def code(self) -> str:
+        return "\n\n\n".join([self.imports.strip(), *(strip_fences(t).strip() for t in self.tests)]) + "\n"
 
 
 @dataclass
@@ -62,21 +69,20 @@ def strip_fences(code: str) -> str:
     return (m[1] if m else code).strip() + "\n"
 
 
+JSON_STR = r'"((?:[^"\\]|\\.)*)"'
+
+
 def salvage(raw: str) -> str:
-    """Recover the complete test functions from a JSON reply cut off mid-`code` (e.g. max tokens hit)."""
-    m = re.search(r'"code"\s*:\s*"', raw)
-    if not m:
+    """Recover imports + every complete test from a JSON reply cut off mid-way (e.g. max tokens hit)."""
+    imports = re.search(r'"imports"\s*:\s*' + JSON_STR, raw)
+    tests = re.search(r'"tests"\s*:\s*\[', raw)
+    if not (imports and tests):
         return ""
-    body = raw[m.end():]
-    cuts = [body.rfind(marker) for marker in ("\\ndef test", "\\n@pytest", "\\nasync def test")]
-    cut = max(cuts)
-    if cut <= 0:
-        return ""
-    try:
-        code: str = json.loads('"' + body[:cut] + '"')
+    try:  # an unterminated last string simply doesn't match JSON_STR, so it is dropped
+        items = [json.loads(f'"{s}"') for s in re.findall(JSON_STR, raw[tests.end():])]
+        return GeneratedTests(imports=json.loads(f'"{imports[1]}"'), tests=items[:8]).code if items else ""
     except json.JSONDecodeError:
         return ""
-    return code.rstrip() + "\n"
 
 
 class LangChainGenerator:
@@ -98,7 +104,7 @@ class LangChainGenerator:
         seconds = time.perf_counter() - t0
         usage = getattr(out["raw"], "usage_metadata", None) or {}
         if out["parsed"] is not None:
-            code = strip_fences(out["parsed"].code)
+            code = out["parsed"].code
         else:  # truncated/invalid JSON: keep what is complete; "" makes the feedback round retry
             raw = out["raw"].content
             code = salvage(raw if isinstance(raw, str) else str(raw))

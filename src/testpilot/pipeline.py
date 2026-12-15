@@ -110,6 +110,9 @@ def run_target(fn: Function, ctx: Context, gen: Generator, sb: Sandbox, pool: se
         if len(ev2.passed) > len(ev.passed):
             code, ev, res.fixed = fixed, ev2, True
     res.flaky, res.failed = len(flaky), sum(1 for n in ev.failed if not n.startswith("<"))
+    if not res.generated:  # say why nothing ran instead of a silent 0/0
+        reason = next((m for n, m in ev.failed.items() if n.startswith("<")), "") or "LLM returned no tests"
+        res.error = "no tests collected: " + " ".join(reason.split())[-200:]
 
     kept, gained = greedy_gain(ev.passed, ev.by_test, pool)
     if kept and set(kept) != set(ev.passed) | set(ev.flaky) | set(ev.failed):
