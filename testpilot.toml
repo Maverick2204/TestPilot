@@ -1,0 +1,7 @@
+# Example config: copy into the root of the repo you want tests for.
+[testpilot]
+provider = "gemini"          # gemini | groq | ollama
+model = "gemini-2.5-flash"   # e.g. "llama-3.3-70b-versatile" (groq), "qwen2.5-coder:7b" (ollama)
+max_functions = 10           # functions targeted per run (--max overrides)
+timeout = 60                 # seconds per pytest run of one generated file (existing suite gets 10x)
+exclude = ["scripts/*", "notebooks/*"]   # fnmatch globs on repo-relative paths, added to built-in test/venv excludes

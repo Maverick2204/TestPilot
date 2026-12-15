@@ -1,0 +1,49 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "testpilot"
+version = "0.1.0"
+description = "LLM-powered pytest generator that only keeps tests that pass 3/3 runs and raise coverage."
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.11"
+dependencies = [
+    "typer>=0.12",
+    "coverage>=7.4",
+    "pytest>=8",
+    "gitpython>=3.1",
+    "langchain>=1.0",
+    "pydantic>=2",
+]
+
+[project.optional-dependencies]
+gemini = ["langchain-google-genai>=2"]
+groq = ["langchain-groq>=0.3"]
+ollama = ["langchain-ollama>=0.3"]
+all = ["testpilot[gemini,groq,ollama]"]
+dev = ["ruff", "mypy"]
+
+[project.scripts]
+testpilot = "testpilot.cli:app"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/testpilot"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+norecursedirs = ["fixtures"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+extend-exclude = ["tests/fixtures"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP"]
+
+[tool.mypy]
+python_version = "3.11"
+files = ["src"]
+warn_unused_ignores = true
