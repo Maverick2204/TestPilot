@@ -118,3 +118,29 @@ def test_pipeline_records_llm_errors_and_continues(tinyrepo: Path):
 def test_write_test_refuses_paths_outside_generated_dir(tmp_path: Path):
     with pytest.raises(RuntimeError):
         pipeline.write_test(tmp_path, "tests/generated/../../src/evil.py", "x = 1\n")
+
+
+def test_pr_mode_targets_only_changed_functions(tinyrepo: Path):
+    import git
+
+    repo = git.Repo.init(tinyrepo, initial_branch="main")
+    actor = git.Actor("t", "t@example.com")
+    repo.index.add([p.relative_to(tinyrepo).as_posix() for p in tinyrepo.rglob("*.py")])
+    repo.index.commit("init", author=actor, committer=actor)
+    repo.git.checkout("-b", "feature")
+    stats = tinyrepo / "calc" / "stats.py"
+    stats.write_text(stats.read_text().replace("len(xs))", "len(xs) or 1)"))
+
+    seen = []
+
+    class Recorder:
+        def generate(self, ctx: Context) -> LLMResult:
+            seen.append(ctx.function.id)
+            return LLMResult("")
+
+        def fix(self, ctx: Context, code: str, failures: dict[str, str]) -> LLMResult:
+            return LLMResult("")
+
+    report = pipeline.run(tinyrepo, Config(model="fake"), Recorder, base="main")
+    assert seen == ["calc/stats.py::mean"]
+    assert report.targets[0].accepted == 0
