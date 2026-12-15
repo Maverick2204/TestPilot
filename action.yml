@@ -1,0 +1,75 @@
+name: TestPilot
+description: Generate pytest tests for the functions a pull request changed; keep only tests that pass 3/3 runs and raise coverage, then comment the results on the PR.
+branding:
+  icon: check-circle
+  color: green
+
+inputs:
+  base:
+    description: Base ref to diff against (defaults to the PR's base branch).
+    default: ${{ github.base_ref }}
+  provider:
+    description: gemini | groq | ollama
+    default: gemini
+  model:
+    description: Model name (defaults to testpilot.toml / gemini-2.5-flash).
+    default: ""
+  max:
+    description: Max changed functions to target.
+    default: "10"
+  comment:
+    description: Post the report as a PR comment (true/false).
+    default: "true"
+  github-token:
+    description: Token used to post the PR comment.
+    default: ${{ github.token }}
+
+outputs:
+  report:
+    description: Path to the Markdown report.
+    value: .testpilot/report.md
+
+runs:
+  using: composite
+  steps:
+    - name: Install TestPilot
+      shell: bash
+      run: pip install "${{ github.action_path }}[${{ inputs.provider }}]"
+
+    - name: Generate tests for changed functions
+      shell: bash
+      env:
+        BASE: ${{ inputs.base }}
+        MODEL: ${{ inputs.model }}
+        PROVIDER: ${{ inputs.provider }}
+        MAX: ${{ inputs.max }}
+      run: |
+        git fetch --no-tags origin "$BASE"
+        testpilot pr --base "origin/$BASE" --provider "$PROVIDER" --max "$MAX" ${MODEL:+--model "$MODEL"}
+
+    - name: Comment on the pull request
+      if: inputs.comment == 'true' && github.event.pull_request.number
+      shell: bash
+      env:
+        GH_TOKEN: ${{ inputs.github-token }}
+        PR: ${{ github.event.pull_request.number }}
+      run: |
+        {
+          cat .testpilot/report.md
+          if compgen -G "tests/generated/*.py" > /dev/null; then
+            echo; echo "<details><summary>Generated test files (download the <code>testpilot-tests</code> artifact)</summary>"; echo
+            for f in tests/generated/*.py; do printf '\n`%s`\n\n```python\n' "$f"; cat "$f"; printf '```\n'; done
+            echo "</details>"
+          fi
+        } > .testpilot/comment.md
+        gh pr comment "$PR" --body-file .testpilot/comment.md --edit-last || gh pr comment "$PR" --body-file .testpilot/comment.md
+
+    - name: Upload generated tests
+      if: always()
+      uses: actions/upload-artifact@v4
+      with:
+        name: testpilot-tests
+        path: |
+          tests/generated/
+          .testpilot/
+        if-no-files-found: ignore

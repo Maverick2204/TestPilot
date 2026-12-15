@@ -1,0 +1,25 @@
+# Copy to .github/workflows/testpilot.yml in the repo you want tests for.
+name: TestPilot
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  testpilot:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0            # TestPilot needs history for merge-base
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: pip install -e . pytest   # your project's own dependencies
+      - uses: Maverick2204/TestPilot@main
+        env:
+          GOOGLE_API_KEY: ${{ secrets.GOOGLE_API_KEY }}   # or GROQ_API_KEY with provider: groq
+        with:
+          provider: gemini
+          max: 5
