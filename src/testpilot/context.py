@@ -13,6 +13,8 @@ from .discover import Function, is_excluded, iter_defs, module_path
 MAX_CALLERS = 5
 MAX_TESTS = 3
 MAX_TEST_LINES = 40
+MAX_SYMBOLS = 12
+MAX_SYMBOL_LINES = 15
 
 
 @functools.cache
@@ -36,6 +38,7 @@ class Context:
     class_context: str | None = None
     callers: list[str] = field(default_factory=list)
     existing_tests: list[str] = field(default_factory=list)
+    symbols: list[str] = field(default_factory=list)
 
     def render(self) -> str:
         fn = self.function
@@ -52,6 +55,9 @@ class Context:
                      f"are what the new tests should reach):\n```python\n{self.source}\n```")
         if self.class_context:
             parts.append(f"Enclosing class (constructor):\n```python\n{self.class_context}\n```")
+        if self.symbols:
+            parts.append("Repo definitions it uses (the only real names: do not invent others):\n```python\n"
+                         + "\n\n".join(self.symbols) + "\n```")
         if self.module_imports:
             parts.append("Imports of the module under test:\n```python\n"
                          + "\n".join(self.module_imports) + "\n```")
@@ -71,6 +77,58 @@ def _signature(node: ast.FunctionDef | ast.AsyncFunctionDef) -> str:
 
 def _find(tree: ast.Module, qualname: str) -> ast.FunctionDef | ast.AsyncFunctionDef:
     return next(node for q, node in iter_defs(tree) if q == qualname)
+
+
+def _summary(lines: list[str], node: ast.stmt) -> str:
+    """Signature-level view of a top-level definition: enough to call or construct it."""
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        doc = (ast.get_docstring(node) or "").strip().split("\n")[0]
+        return _signature(node) + (f"\n    \"\"\"{doc}\"\"\"" if doc else "") + "\n    ..."
+    end = node.end_lineno or node.lineno
+    if isinstance(node, ast.ClassDef):  # header + class-level fields, then method signatures
+        defs = [m for m in node.body if isinstance(m, (ast.FunctionDef, ast.AsyncFunctionDef))]
+        first_def = defs[0].lineno if defs else end + 1
+        head = lines[node.lineno - 1:min(first_def - 1, node.lineno - 1 + MAX_SYMBOL_LINES)]
+        methods = [f"    {_signature(m)}: ..." for m in defs if not m.name.startswith("_") or m.name == "__init__"]
+        return "\n".join(head + methods)
+    text = "\n".join(lines[node.lineno - 1:end])
+    return text if len(text) < 400 else text[:400] + " ..."
+
+
+def _defined(tree: ast.Module) -> dict[str, ast.stmt]:
+    out: dict[str, ast.stmt] = {}
+    for n in tree.body:
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            out[n.name] = n
+        elif isinstance(n, (ast.Assign, ast.AnnAssign)):
+            targets = n.targets if isinstance(n, ast.Assign) else [n.target]
+            out.update({t.id: n for t in targets if isinstance(t, ast.Name)})
+    return out
+
+
+def _referenced(repo: Path, tree: ast.Module, lines: list[str], node: ast.AST) -> list[str]:
+    """Summaries of repo-defined names the function uses, from its own module or repo-local imports."""
+    used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    found: dict[str, str] = {}
+    local = _defined(tree)
+    for name in sorted(used & set(local)):
+        if local[name] is not node:
+            found[name] = _summary(lines, local[name])
+    for imp in tree.body:
+        if not (isinstance(imp, ast.ImportFrom) and imp.module and imp.level == 0):
+            continue
+        base = imp.module.replace(".", "/")
+        options = (f"{base}.py", f"{base}/__init__.py", f"src/{base}.py", f"src/{base}/__init__.py")
+        path = next((repo / c for c in options if (repo / c).is_file()), None)
+        parsed = _parse(path) if path else None
+        if parsed is None:
+            continue
+        defs = _defined(parsed[1])
+        for alias in imp.names:
+            local_name = alias.asname or alias.name
+            if local_name in used and alias.name in defs and local_name not in found:
+                found[local_name] = f"# from {imp.module}\n" + _summary(parsed[0].splitlines(), defs[alias.name])
+    return list(found.values())[:MAX_SYMBOLS]
 
 
 def build_context(repo: Path, fn: Function, files: list[str], excludes: list[str]) -> Context:
@@ -137,4 +195,5 @@ def build_context(repo: Path, fn: Function, files: list[str], excludes: list[str
         class_context=class_context,
         callers=callers,
         existing_tests=tests,
+        symbols=_referenced(repo, tree, lines, node),
     )

@@ -27,10 +27,16 @@ class Evaluation:
     failed: dict[str, str]  # name -> error message
     flaky: list[str]
     by_test: dict[str, set[Item]]
+    tests: list[str]  # top-level test functions in the code, whether or not they ran
 
     @property
-    def count(self) -> int:
-        return len(self.passed) + len(self.flaky) + sum(1 for n in self.failed if not n.startswith("<"))
+    def failed_tests(self) -> int:
+        return len(set(self.tests) - set(self.passed) - set(self.flaky))
+
+    @property
+    def broken(self) -> str:
+        """Why the module itself failed (syntax/collection error), if it did."""
+        return next((m for n, m in self.failed.items() if n not in self.tests), "")
 
 
 def classify(runs: list[dict[str, Outcome]]) -> tuple[list[str], dict[str, str], list[str]]:
@@ -69,8 +75,9 @@ def evaluate(sb: Sandbox, rel: str, code: str, timeout: float) -> Evaluation:
     try:
         tree = ast.parse(code)
     except SyntaxError as e:
-        return Evaluation([], {"<syntax>": f"SyntaxError: {e}"}, [], {})
-    top_level = {n.name for n in tree.body if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+        return Evaluation([], {"<syntax>": f"SyntaxError: {e}"}, [], {}, [])
+    top_level = [n.name for n in tree.body
+                 if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef)) and n.name.startswith("test")]
     runs = []
     by_test: dict[str, set[Item]] = {}
     for i in range(RUNS):
@@ -84,7 +91,7 @@ def evaluate(sb: Sandbox, rel: str, code: str, timeout: float) -> Evaluation:
     passed = [n for n in passed if n in top_level]  # test-class methods would be pruned away later
     if not runs[0].outcomes:
         failed["<collection>"] = runs[0].output
-    return Evaluation(passed, failed, flaky, by_test)
+    return Evaluation(passed, failed, flaky, by_test, top_level)
 
 
 def run_target(fn: Function, ctx: Context, gen: Generator, sb: Sandbox, pool: set[Item],
@@ -100,22 +107,21 @@ def run_target(fn: Function, ctx: Context, gen: Generator, sb: Sandbox, pool: se
 
     code = account(gen.generate(ctx))
     ev = evaluate(sb, rel, code, timeout)
-    res.generated = ev.count
+    res.generated = len(ev.tests)
     flaky = set(ev.flaky)
     if ev.failed:  # one feedback round
         fixed = account(gen.fix(ctx, code, ev.failed))
         ev2 = evaluate(sb, rel, fixed, timeout)
         flaky |= set(ev2.flaky)
-        res.generated = max(res.generated, ev2.count)
+        res.generated = max(res.generated, len(ev2.tests))
         if len(ev2.passed) > len(ev.passed):
             code, ev, res.fixed = fixed, ev2, True
-    res.flaky, res.failed = len(flaky), sum(1 for n in ev.failed if not n.startswith("<"))
-    if not res.generated:  # say why nothing ran instead of a silent 0/0
-        reason = next((m for n, m in ev.failed.items() if n.startswith("<")), "") or "LLM returned no tests"
-        res.error = "no tests collected: " + " ".join(reason.split())[-200:]
+    res.flaky, res.failed = len(flaky), ev.failed_tests
+    if not ev.passed and (ev.broken or not ev.tests):  # say why nothing ran instead of a silent 0/0
+        res.error = " ".join((ev.broken or "LLM returned no tests").split())[-200:]
 
     kept, gained = greedy_gain(ev.passed, ev.by_test, pool)
-    if kept and set(kept) != set(ev.passed) | set(ev.flaky) | set(ev.failed):
+    if kept and set(kept) != set(ev.tests):  # something must go: prune, then re-verify
         code = prune(code, set(kept))
         survivors = evaluate(sb, rel, code, timeout).passed  # pruning must not break the rest
         if set(kept) - set(survivors):

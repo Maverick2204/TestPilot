@@ -36,3 +36,9 @@ def test_context_for_method_imports_class_and_shows_constructor(baseline_cov):
     rendered = ctx.render()
     for part in ("Stack.pop", "from calc.ops import Stack", "def pop(self)", "Enclosing class"):
         assert part in rendered
+
+
+def test_context_lists_repo_symbols_the_function_uses(baseline_cov):
+    ctx = _ctx(baseline_cov, "mean")
+    assert ctx.symbols == ["# from calc.ops\ndef safe_div(a, b)\n    ..."]
+    assert "do not invent others" in ctx.render()
