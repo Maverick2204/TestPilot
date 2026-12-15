@@ -96,11 +96,17 @@ class Sandbox:
     def __exit__(self, *exc: object) -> None:
         shutil.rmtree(self.tmp, ignore_errors=True)
 
-    def run_pytest(self, args: list[str], timeout: float) -> RunResult:
+    def run_pytest(self, args: list[str], timeout: float, subprocesses: bool = False) -> RunResult:
+        """`subprocesses=True` also measures Python child processes (suites that shell out to the CLI)."""
         junit = self.tool / "junit.xml"
         junit.unlink(missing_ok=True)
-        self.data_file.unlink(missing_ok=True)
-        cmd = [sys.executable, "-m", "coverage", "run", f"--rcfile={self.rcfile}", "-m", "pytest",
+        for f in self.tool.glob(".coverage*"):
+            f.unlink()
+        rc = self.rcfile
+        if subprocesses:
+            rc = self.tool / "coveragerc-sub"
+            rc.write_text(self.rcfile.read_text().replace("[run]\n", "[run]\npatch = subprocess\n"))
+        cmd = [sys.executable, "-m", "coverage", "run", f"--rcfile={rc}", "-m", "pytest",
                *args, "-q", "-p", "testpilot_nonet", "-p", "no:cacheprovider",
                "-o", "addopts=", f"--junitxml={junit}"]
         try:
@@ -108,6 +114,9 @@ class Sandbox:
                                   text=True, timeout=timeout, start_new_session=True)
         except subprocess.TimeoutExpired:
             return RunResult(output=f"timed out after {timeout}s", timed_out=True)
+        if subprocesses:  # child processes write .coverage.<suffix> files: merge them into data_file
+            subprocess.run([sys.executable, "-m", "coverage", "combine", f"--rcfile={rc}", "-q"],
+                           cwd=self.root, env=self.env, capture_output=True)
         return RunResult(parse_junit(junit), (proc.stdout + proc.stderr)[-4000:])
 
     def coverage_json(self) -> dict[str, Any]:

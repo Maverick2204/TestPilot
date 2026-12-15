@@ -161,7 +161,7 @@ def write_test(repo: Path, rel: str, code: str) -> None:
 
 
 def baseline(sb: Sandbox, cfg: Config) -> dict[str, Any]:
-    sb.run_pytest([], cfg.timeout * 10)  # the whole existing suite gets 10x the per-file budget
+    sb.run_pytest([], cfg.timeout * 10, subprocesses=True)  # whole suite: 10x the per-file budget
     return sb.coverage_json()
 
 

@@ -55,3 +55,19 @@ def test_covered_by_test_attributes_lines_per_test(tmp_path: Path):
     assert ("calc/ops.py", 22) in by_test["test_nonzero"]
     assert ("calc/ops.py", 20, 21) in by_test["test_zero"]  # branch arc
     assert all(not item[0].startswith("tests/") for items in by_test.values() for item in items)
+
+
+def test_baseline_measures_python_subprocesses():
+    test = (
+        "import subprocess, sys\n\n"
+        "def test_cli():\n"
+        "    subprocess.run([sys.executable, '-c', 'from calc.stats import mean; mean([2, 4])'], check=True)\n"
+    )
+    executed = {}
+    with Sandbox(FIXTURE, DEFAULT_EXCLUDE) as sb:
+        (sb.root / "tests" / "test_sub.py").write_text(test)
+        for sub in (False, True):
+            sb.run_pytest(["tests/test_sub.py"], 60, subprocesses=sub)
+            executed[sub] = sb.coverage_json()["files"].get("calc/stats.py", {}).get("executed_lines", [])
+    assert 5 not in executed[False]  # `return safe_div(...)` only ran in the child process
+    assert 5 in executed[True]
