@@ -99,24 +99,26 @@ def run_target(fn: Function, ctx: Context, gen: Generator, sb: Sandbox, pool: se
     """Generate tests for one function; return (result, accepted code or None, items gained)."""
     res = TargetResult(fn.id)
 
-    def account(out: LLMResult) -> str:
+    def account(out: LLMResult) -> LLMResult:
         res.tokens_in += out.tokens_in
         res.tokens_out += out.tokens_out
         res.llm_seconds += out.seconds
-        return out.code
+        return out
 
-    code = account(gen.generate(ctx))
+    out = account(gen.generate(ctx))
+    code, invalid = out.code, out.invalid
     ev = evaluate(sb, rel, code, timeout)
-    res.generated = len(ev.tests)
+    res.generated = len(ev.tests) + invalid
     flaky = set(ev.flaky)
-    if ev.failed:  # one feedback round
-        fixed = account(gen.fix(ctx, code, ev.failed))
-        ev2 = evaluate(sb, rel, fixed, timeout)
+    if ev.failed or invalid:  # one feedback round
+        failures = ev.failed | ({"<invalid>": f"{invalid} test(s) were not valid Python"} if invalid else {})
+        fixed = account(gen.fix(ctx, code, failures))
+        ev2 = evaluate(sb, rel, fixed.code, timeout)
         flaky |= set(ev2.flaky)
-        res.generated = max(res.generated, len(ev2.tests))
+        res.generated = max(res.generated, len(ev2.tests) + fixed.invalid)
         if len(ev2.passed) > len(ev.passed):
-            code, ev, res.fixed = fixed, ev2, True
-    res.flaky, res.failed = len(flaky), ev.failed_tests
+            code, ev, invalid, res.fixed = fixed.code, ev2, fixed.invalid, True
+    res.flaky, res.failed = len(flaky), ev.failed_tests + invalid
     if not ev.passed and (ev.broken or not ev.tests):  # say why nothing ran instead of a silent 0/0
         res.error = " ".join((ev.broken or "LLM returned no tests").split())[-200:]
 

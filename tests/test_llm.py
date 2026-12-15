@@ -16,12 +16,20 @@ def test_salvage_keeps_complete_tests_from_truncated_json():
     tests = ['def test_a():\n    assert f("x") == 2', "def test_b():\n    assert f(2) == 3", "def test_c():\n    ass"]
     raw = json.dumps({"imports": "from m import f", "tests": tests})
     raw = raw[: raw.index("ass\"]")]  # cut inside test_c
-    assert salvage(raw) == GeneratedTests(imports="from m import f", tests=tests[:2]).code
+    salvaged = salvage(raw)
+    assert salvaged is not None
+    assert salvaged.code == GeneratedTests(imports="from m import f", tests=tests[:2]).code
 
 
 def test_salvage_gives_up_on_garbage():
-    assert salvage("no json here") == ""
-    assert salvage('{"imports": "import os", "tests": ["def test_x(') == ""
+    assert salvage("no json here") is None
+    assert salvage('{"imports": "import os", "tests": ["def test_x(') is None
+
+
+def test_malformed_tests_are_dropped_individually():
+    g = GeneratedTests(imports="import os", tests=["def test_ok():\n    pass", "def test_bad(:\n    pass"])
+    assert g.code == "import os\n\n\ndef test_ok():\n    pass\n"
+    assert g.invalid == 1
 
 
 def test_strip_fences():

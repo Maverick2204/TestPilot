@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import time
@@ -46,9 +47,24 @@ class GeneratedTests(BaseModel):
     imports: str = Field(description="Import statements for the test module")
     tests: list[str] = Field(max_length=8, description="3-8 complete `def test_...` functions, one per item")
 
+    def _valid(self) -> list[str]:
+        out = []
+        for t in self.tests:
+            t = strip_fences(t).strip()
+            try:
+                ast.parse(t)
+                out.append(t)
+            except SyntaxError:  # one malformed test must not take the whole module down
+                pass
+        return out
+
     @property
     def code(self) -> str:
-        return "\n\n\n".join([self.imports.strip(), *(strip_fences(t).strip() for t in self.tests)]) + "\n"
+        return "\n\n\n".join([self.imports.strip(), *self._valid()]) + "\n"
+
+    @property
+    def invalid(self) -> int:
+        return len(self.tests) - len(self._valid())
 
 
 @dataclass
@@ -57,6 +73,7 @@ class LLMResult:
     tokens_in: int = 0
     tokens_out: int = 0
     seconds: float = 0.0
+    invalid: int = 0  # tests dropped because they were not valid Python
 
 
 class Generator(Protocol):
@@ -72,17 +89,17 @@ def strip_fences(code: str) -> str:
 JSON_STR = r'"((?:[^"\\]|\\.)*)"'
 
 
-def salvage(raw: str) -> str:
+def salvage(raw: str) -> GeneratedTests | None:
     """Recover imports + every complete test from a JSON reply cut off mid-way (e.g. max tokens hit)."""
     imports = re.search(r'"imports"\s*:\s*' + JSON_STR, raw)
     tests = re.search(r'"tests"\s*:\s*\[', raw)
     if not (imports and tests):
-        return ""
+        return None
     try:  # an unterminated last string simply doesn't match JSON_STR, so it is dropped
         items = [json.loads(f'"{s}"') for s in re.findall(JSON_STR, raw[tests.end():])]
-        return GeneratedTests(imports=json.loads(f'"{imports[1]}"'), tests=items[:8]).code if items else ""
+        return GeneratedTests(imports=json.loads(f'"{imports[1]}"'), tests=items[:8]) if items else None
     except json.JSONDecodeError:
-        return ""
+        return None
 
 
 class LangChainGenerator:
@@ -103,12 +120,11 @@ class LangChainGenerator:
         out: Any = self.chain.invoke([("system", SYSTEM), ("human", user)])
         seconds = time.perf_counter() - t0
         usage = getattr(out["raw"], "usage_metadata", None) or {}
-        if out["parsed"] is not None:
-            code = out["parsed"].code
-        else:  # truncated/invalid JSON: keep what is complete; "" makes the feedback round retry
-            raw = out["raw"].content
-            code = salvage(raw if isinstance(raw, str) else str(raw))
-        return LLMResult(code, usage.get("input_tokens", 0), usage.get("output_tokens", 0), seconds)
+        raw = out["raw"].content
+        # truncated/invalid JSON: keep what is complete; "" makes the feedback round retry
+        parsed = out["parsed"] or salvage(raw if isinstance(raw, str) else str(raw))
+        return LLMResult(parsed.code if parsed else "", usage.get("input_tokens", 0),
+                         usage.get("output_tokens", 0), seconds, parsed.invalid if parsed else 0)
 
     def generate(self, ctx: Context) -> LLMResult:
         return self._ask(ctx.render())
